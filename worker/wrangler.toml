@@ -12,7 +12,7 @@ bindings = [
 [[d1_databases]]
 binding = "DB"
 database_name = "odialer-db"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "e974aa04-e8a8-4db6-bebd-97499e9dd883"
 
 [[migrations]]
 tag = "v1"
