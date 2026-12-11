@@ -13,6 +13,11 @@ import {
   normalizePhoneKey,
 } from "./data/seed";
 import { CloudflareCallEngine } from "./services/cloudflareCall";
+import {
+  pullContactsFromCloud,
+  pushContactsToCloud,
+  uploadCallRecording,
+} from "./services/cloudSync";
 import { APP_VERSION } from "./version";
 import { checkForAppUpdate } from "./services/autoUpdate";
 import type { UpdateInfo } from "./services/autoUpdate";
@@ -119,7 +124,8 @@ export const App: React.FC = () => {
   const activeCallRef = useRef<ActiveCallSession | null>(null);
   const contactsRef = useRef<Contact[]>(contacts);
   const settingsRef = useRef<AppSettings>(settings);
-  const recIntervalRef = useRef<number | null>(null);
+  const contactsLoadedRef = useRef(!nativeAndroid);
+  const pulledCloudContactsRef = useRef(false);
 
   activeCallRef.current = activeCall;
   contactsRef.current = contacts;
@@ -144,6 +150,7 @@ export const App: React.FC = () => {
 
       if (perms.contacts) {
         const deviceContacts = await fetchDeviceContacts();
+        contactsLoadedRef.current = true;
         setContacts(deviceContacts);
       }
       if (perms.callLog) {
@@ -283,6 +290,36 @@ export const App: React.FC = () => {
     }
   }, [logs, nativeAndroid]);
 
+  // Push contacts snapshot to Cloudflare (debounced) once loaded and connected
+  useEffect(() => {
+    const phone = settings.myPhone.trim();
+    if (!phone || cfStatus !== "connected" || !contactsLoadedRef.current) return;
+    if (nativeAndroid && contacts.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void pushContactsToCloud(settings.workerUrl, phone, contacts);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [contacts, cfStatus, nativeAndroid, settings.myPhone, settings.workerUrl]);
+
+  // Restore contacts from cloud on fresh web sessions (device is source of truth on Android)
+  useEffect(() => {
+    const phone = settings.myPhone.trim();
+    if (
+      nativeAndroid ||
+      pulledCloudContactsRef.current ||
+      !contactsLoadedRef.current ||
+      cfStatus !== "connected" ||
+      !phone ||
+      contacts.length > 0
+    ) {
+      return;
+    }
+    pulledCloudContactsRef.current = true;
+    void pullContactsFromCloud(settings.workerUrl, phone).then((cloud) => {
+      if (cloud && cloud.length > 0) setContacts(cloud);
+    });
+  }, [nativeAndroid, cfStatus, contacts.length, settings.myPhone, settings.workerUrl]);
+
   const recordCallToLog = useCallback((call: ActiveCallSession, missedOverride = false) => {
     const now = Date.now();
     const durationSec =
@@ -312,10 +349,6 @@ export const App: React.FC = () => {
 
   const clearTimers = useCallback(() => {
     stopCallTones();
-    if (recIntervalRef.current !== null) {
-      clearInterval(recIntervalRef.current);
-      recIntervalRef.current = null;
-    }
   }, []);
 
   const finishCallSession = useCallback(
@@ -325,6 +358,25 @@ export const App: React.FC = () => {
       const current = activeCallRef.current;
       if (current) {
         recordCallToLog(current, missed);
+        const recPromise = engineRef.current?.stopRecording();
+        if (recPromise) {
+          void recPromise
+            .then((blob) => {
+              if (!blob) return;
+              const s = settingsRef.current;
+              const durationSec = current.connectedAt
+                ? Math.max(1, Math.floor((Date.now() - current.connectedAt) / 1000))
+                : 0;
+              void uploadCallRecording(s.workerUrl, s.myPhone, {
+                callId: current.callId,
+                peerPhone: current.peerPhone,
+                peerName: current.peerName,
+                direction: current.direction,
+                durationSec,
+              }, blob);
+            })
+            .catch(() => {});
+        }
         setActiveCall({ ...current, phase: "ended", statusText });
         window.setTimeout(() => {
           setActiveCall((c) => (c?.callId === current.callId ? null : c));
@@ -367,8 +419,6 @@ export const App: React.FC = () => {
           muted: false,
           onHold: false,
           speaker: false,
-          recording: false,
-          recordingSec: 0,
           videoEnabled: Boolean(payload.video),
           volte: true,
           hd: true,
@@ -382,6 +432,7 @@ export const App: React.FC = () => {
       },
       onCallAccepted: (callId) => {
         stopCallTones();
+        engineRef.current?.startRecording();
         setActiveCall((cur) =>
           cur && cur.callId === callId
             ? { ...cur, phase: "connected", connectedAt: Date.now(), statusText: undefined }
@@ -464,8 +515,6 @@ export const App: React.FC = () => {
       muted: false,
       onHold: false,
       speaker: false,
-      recording: false,
-      recordingSec: 0,
       videoEnabled: false,
       volte: true,
       hd: true,
@@ -517,6 +566,7 @@ export const App: React.FC = () => {
 
     setActiveCall({ ...cur, phase: "connected", connectedAt: Date.now() });
     await engineRef.current?.acceptIncomingCall(cur.callId, cur.peerPhone, cur.videoEnabled);
+    engineRef.current?.startRecording();
   };
 
   const handleDeclineCall = (reason = "declined", replyText?: string) => {
@@ -558,38 +608,6 @@ export const App: React.FC = () => {
       const speaker = !cur.speaker;
       showToast(speaker ? "Speaker on" : "Earpiece");
       return { ...cur, speaker };
-    });
-  };
-
-  const handleToggleRecord = () => {
-    setActiveCall((cur) => {
-      if (!cur) return null;
-      if (!cur.recording) {
-        engineRef.current?.startRecording();
-        recIntervalRef.current = window.setInterval(() => {
-          setActiveCall((c) => (c && c.recording ? { ...c, recordingSec: c.recordingSec + 1 } : c));
-        }, 1000);
-        showToast("Call recording started");
-        return { ...cur, recording: true, recordingSec: 0 };
-      } else {
-        if (recIntervalRef.current !== null) {
-          clearInterval(recIntervalRef.current);
-          recIntervalRef.current = null;
-        }
-        const blob = engineRef.current?.stopRecording();
-        if (blob) {
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement("a");
-          a.href = url;
-          a.download = `call-${cur.peerName.replace(/\s+/g, "_")}.webm`;
-          a.click();
-          URL.revokeObjectURL(url);
-          showToast("Recording saved");
-        } else {
-          showToast("Recording stopped");
-        }
-        return { ...cur, recording: false };
-      }
     });
   };
 
@@ -838,7 +856,6 @@ export const App: React.FC = () => {
             onToggleMute={handleToggleMute}
             onToggleHold={handleToggleHold}
             onToggleSpeaker={handleToggleSpeaker}
-            onToggleRecord={handleToggleRecord}
             onToggleVideo={handleToggleVideo}
             onUpdateNote={(note) =>
               setActiveCall((c) => (c ? { ...c, note } : null))

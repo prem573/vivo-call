@@ -11,5 +11,8 @@
     "@cloudflare/workers-types": "^4.20250408.0",
     "typescript": "^5.8.2",
     "wrangler": "^4.10.0"
+  },
+  "dependencies": {
+    "@vercel/blob": "^2.9.0"
   }
 }

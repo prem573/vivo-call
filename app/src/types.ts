@@ -68,8 +68,6 @@ export interface ActiveCallSession {
   muted: boolean;
   onHold: boolean;
   speaker: boolean;
-  recording: boolean;
-  recordingSec: number;
   videoEnabled: boolean;
   remoteMuted?: boolean;
   remoteOnHold?: boolean;

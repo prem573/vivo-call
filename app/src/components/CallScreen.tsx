@@ -10,7 +10,6 @@ import {
   NotesCallIcon,
   PhoneHangupIcon,
   PhoneSolidIcon,
-  RecordReelIcon,
   ReminderClockIcon,
   ReplyBubbleIcon,
   SpeakerCallIcon,
@@ -30,7 +29,6 @@ interface CallScreenProps {
   onToggleMute: () => void;
   onToggleHold: () => void;
   onToggleSpeaker: () => void;
-  onToggleRecord: () => void;
   onToggleVideo: () => void;
   onUpdateNote: (note: string) => void;
   onReminder: () => void;
@@ -59,7 +57,6 @@ export const CallScreen: React.FC<CallScreenProps> = ({
   onToggleMute,
   onToggleHold,
   onToggleSpeaker,
-  onToggleRecord,
   onToggleVideo,
   onUpdateNote,
   onReminder,
@@ -200,25 +197,6 @@ export const CallScreen: React.FC<CallScreenProps> = ({
           )}
         </div>
 
-        {call.recording && (
-          <div
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: 6,
-              padding: "3px 10px",
-              borderRadius: 999,
-              background: "rgba(255, 69, 58, 0.22)",
-              fontSize: 12,
-              fontWeight: 600,
-              marginTop: 4,
-            }}
-          >
-            <span className="rec-dot" />
-            <span>REC {formatDuration(call.recordingSec)}</span>
-          </div>
-        )}
-
         {call.isDemoCall && isConnected && (
           <div style={{ fontSize: 11.5, opacity: 0.7, marginTop: 2 }}>
             Cloudflare Voice Ready · Open 2nd line to talk live
@@ -354,14 +332,6 @@ export const CallScreen: React.FC<CallScreenProps> = ({
               >
                 <MuteCallIcon size={27} muted={call.muted} />
                 <span>Mute</span>
-              </button>
-
-              <button
-                className={`incall-action ${call.recording ? "active-toggle" : ""}`}
-                onClick={onToggleRecord}
-              >
-                <RecordReelIcon size={27} />
-                <span>{call.recording ? "Stop rec" : "Record"}</span>
               </button>
 
               <button

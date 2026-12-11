@@ -46,6 +46,11 @@ export class CloudflareCallEngine {
 
   private recorder: MediaRecorder | null = null;
   private recordedChunks: Blob[] = [];
+  private recStopPromise: Promise<Blob | null> | null = null;
+  private audioCtx: AudioContext | null = null;
+  private recDest: MediaStreamAudioDestinationNode | null = null;
+  private recSources: MediaStreamAudioSourceNode[] = [];
+  private recStreams = new Set<MediaStream>();
 
   constructor(callbacks: CallEngineCallbacks) {
     this.callbacks = callbacks;
@@ -316,16 +321,26 @@ export class CloudflareCallEngine {
   }
 
   startRecording(): boolean {
-    if (typeof MediaRecorder === "undefined") return false;
-    const tracks: MediaStreamTrack[] = [];
-    if (this.localStream) tracks.push(...this.localStream.getAudioTracks());
-    if (this.remoteStream) tracks.push(...this.remoteStream.getAudioTracks());
-    if (tracks.length === 0) return false;
+    if (typeof MediaRecorder === "undefined" || typeof AudioContext === "undefined") {
+      return false;
+    }
+    if (this.recorder) return true;
 
     try {
-      const combined = new MediaStream(tracks);
+      if (!this.audioCtx) this.audioCtx = new AudioContext();
+      if (this.audioCtx.state === "suspended") {
+        void this.audioCtx.resume().catch(() => {});
+      }
+      if (!this.recDest) {
+        this.recDest = this.audioCtx.createMediaStreamDestination();
+      }
+      this.recStreams.clear();
+      this.connectRecordingSource(this.localStream);
+      this.connectRecordingSource(this.remoteStream);
+
       this.recordedChunks = [];
-      this.recorder = new MediaRecorder(combined);
+      this.recStopPromise = null;
+      this.recorder = new MediaRecorder(this.recDest.stream);
       this.recorder.ondataavailable = (e) => {
         if (e.data.size > 0) this.recordedChunks.push(e.data);
       };
@@ -336,22 +351,56 @@ export class CloudflareCallEngine {
     }
   }
 
-  stopRecording(): Blob | null {
-    if (!this.recorder) return null;
+  private connectRecordingSource(stream: MediaStream | null): void {
+    if (
+      !stream ||
+      !this.audioCtx ||
+      !this.recDest ||
+      this.recStreams.has(stream) ||
+      stream.getAudioTracks().length === 0
+    ) {
+      return;
+    }
     try {
-      if (this.recorder.state !== "inactive") {
-        this.recorder.stop();
-      }
+      const src = this.audioCtx.createMediaStreamSource(stream);
+      src.connect(this.recDest);
+      this.recSources.push(src);
+      this.recStreams.add(stream);
     } catch {
       // ignore
     }
-    const blob =
-      this.recordedChunks.length > 0
-        ? new Blob(this.recordedChunks, { type: "audio/webm" })
-        : null;
-    this.recorder = null;
-    this.recordedChunks = [];
-    return blob;
+  }
+
+  stopRecording(): Promise<Blob | null> {
+    if (this.recStopPromise) return this.recStopPromise;
+    const rec = this.recorder;
+    if (!rec) return Promise.resolve(null);
+
+    this.recStopPromise = new Promise<Blob | null>((resolve) => {
+      const finish = () => {
+        const blob =
+          this.recordedChunks.length > 0
+            ? new Blob(this.recordedChunks, { type: "audio/webm" })
+            : null;
+        this.recordedChunks = [];
+        resolve(blob);
+      };
+      if (rec.state === "inactive") {
+        window.setTimeout(finish, 0);
+        return;
+      }
+      rec.onstop = finish;
+      try {
+        rec.stop();
+      } catch {
+        finish();
+      }
+    });
+    this.recStopPromise.finally(() => {
+      this.recorder = null;
+      this.recStopPromise = null;
+    });
+    return this.recStopPromise;
   }
 
   private async prepareMedia(video: boolean): Promise<void> {
@@ -367,6 +416,7 @@ export class CloudflareCallEngine {
         video: video ? { facingMode: "user" } : false,
       });
       this.callbacks.onLocalStream(this.localStream);
+      this.connectRecordingSource(this.localStream);
     } catch {
       // Allow UI call signaling to proceed even if browser has no mic permission
       this.localStream = null;
@@ -403,6 +453,7 @@ export class CloudflareCallEngine {
       const [stream] = event.streams;
       if (stream) {
         this.remoteStream = stream;
+        this.connectRecordingSource(stream);
         this.callbacks.onRemoteStream(stream);
       }
     };
@@ -540,7 +591,16 @@ export class CloudflareCallEngine {
   }
 
   cleanupMedia(): void {
-    this.stopRecording();
+    void this.stopRecording();
+    for (const src of this.recSources) {
+      try {
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.recSources = [];
+    this.recStreams.clear();
     if (this.pc) {
       try {
         this.pc.close();

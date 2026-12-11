@@ -7,3 +7,6 @@ app/android/app/build/
 app/android/local.properties
 *.log
 .DS_Store
+.dev.vars
+.env
+.env.*
