@@ -27,6 +27,26 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Stamp Version
+        id: version_meta
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          VER="${TAG#v}"
+          CODE="${GITHUB_RUN_NUMBER}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "apk_name=vivo-call-${TAG}.apk" >> "$GITHUB_OUTPUT"
+          cat > app/src/version.ts <<EOF
+          export const APP_VERSION = "${VER}";
+          export const GITHUB_REPO = "prem573/vivo-call";
+          EOF
+          sed -i "s/versionCode [0-9]\+/versionCode ${CODE}/" app/android/app/build.gradle
+          sed -i "s/versionName \"[^\"]*\"/versionName \"${VER}\"/" app/android/app/build.gradle
+
       - name: Install & Build Web App
         working-directory: app
         run: |
@@ -40,31 +60,22 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Prepare Release Metadata & APK
-        id: release_meta
+      - name: Prepare Release APK
         run: |
-          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-          else
-            TAG="v1.0.${GITHUB_RUN_NUMBER}"
-          fi
-          APK_NAME="vivo-call-${TAG}.apk"
-          cp app/android/app/build/outputs/apk/debug/app-debug.apk "${APK_NAME}"
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-          echo "apk_name=${APK_NAME}" >> "$GITHUB_OUTPUT"
+          cp app/android/app/build/outputs/apk/debug/app-debug.apk "${{ steps.version_meta.outputs.apk_name }}"
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.release_meta.outputs.apk_name }}
-          path: ${{ steps.release_meta.outputs.apk_name }}
+          name: ${{ steps.version_meta.outputs.apk_name }}
+          path: ${{ steps.version_meta.outputs.apk_name }}
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${{ steps.release_meta.outputs.tag }}"
-          APK="${{ steps.release_meta.outputs.apk_name }}"
+          TAG="${{ steps.version_meta.outputs.tag }}"
+          APK="${{ steps.version_meta.outputs.apk_name }}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK}" --clobber
           else

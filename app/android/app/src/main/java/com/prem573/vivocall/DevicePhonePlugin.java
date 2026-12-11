@@ -6,6 +6,8 @@ import android.content.ContentProviderOperation;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.database.ContentObserver;
 import android.database.Cursor;
@@ -15,9 +17,11 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.CallLog;
 import android.provider.ContactsContract;
+import android.provider.Settings;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -27,6 +31,11 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -59,9 +68,14 @@ import java.util.concurrent.Executors;
             }
         ),
         @Permission(
-            alias = "media",
+            alias = "audio",
             strings = {
-                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.RECORD_AUDIO
+            }
+        ),
+        @Permission(
+            alias = "camera",
+            strings = {
                 Manifest.permission.CAMERA
             }
         )
@@ -131,9 +145,14 @@ public class DevicePhonePlugin extends Plugin {
         observersRegistered = false;
     }
 
+    /** Request contacts + call log + phone + audio ONLY (never camera at startup). */
     @PluginMethod
     public void requestAllPermissions(PluginCall call) {
-        requestAllPermissions(call, "permissionsCallback");
+        requestPermissionForAliases(
+            new String[] { "contacts", "callLog", "phone", "audio" },
+            call,
+            "permissionsCallback"
+        );
     }
 
     @PermissionCallback
@@ -145,8 +164,24 @@ public class DevicePhonePlugin extends Plugin {
         res.put("contacts", getPermissionState("contacts") == PermissionState.GRANTED);
         res.put("callLog", getPermissionState("callLog") == PermissionState.GRANTED);
         res.put("phone", getPermissionState("phone") == PermissionState.GRANTED);
-        res.put("media", getPermissionState("media") == PermissionState.GRANTED);
+        res.put("audio", getPermissionState("audio") == PermissionState.GRANTED);
+        res.put("camera", getPermissionState("camera") == PermissionState.GRANTED);
         call.resolve(res);
+    }
+
+    /** Request CAMERA only on-demand when user taps Video Call. */
+    @PluginMethod
+    public void requestCameraPermission(PluginCall call) {
+        if (hasAndroidPermission(Manifest.permission.CAMERA)) {
+            call.resolve(new JSObject().put("granted", true));
+            return;
+        }
+        requestPermissionForAlias("camera", call, "cameraPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void cameraPermissionCallback(PluginCall call) {
+        call.resolve(new JSObject().put("granted", getPermissionState("camera") == PermissionState.GRANTED));
     }
 
     @PluginMethod
@@ -155,8 +190,124 @@ public class DevicePhonePlugin extends Plugin {
         res.put("contacts", hasAndroidPermission(Manifest.permission.READ_CONTACTS));
         res.put("callLog", hasAndroidPermission(Manifest.permission.READ_CALL_LOG));
         res.put("phone", hasAndroidPermission(Manifest.permission.READ_PHONE_STATE));
-        res.put("media", hasAndroidPermission(Manifest.permission.RECORD_AUDIO));
+        res.put("audio", hasAndroidPermission(Manifest.permission.RECORD_AUDIO));
+        res.put("camera", hasAndroidPermission(Manifest.permission.CAMERA));
         call.resolve(res);
+    }
+
+    @PluginMethod
+    public void getAppVersion(PluginCall call) {
+        try {
+            PackageInfo pInfo = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+            JSObject res = new JSObject();
+            res.put("versionName", pInfo.versionName != null ? pInfo.versionName : "1.0.0");
+            long code = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                ? pInfo.getLongVersionCode()
+                : pInfo.versionCode;
+            res.put("versionCode", code);
+            call.resolve(res);
+        } catch (Exception e) {
+            JSObject res = new JSObject();
+            res.put("versionName", "1.0.0");
+            res.put("versionCode", 1);
+            call.resolve(res);
+        }
+    }
+
+    @PluginMethod
+    public void downloadAndInstallApk(PluginCall call) {
+        String apkUrl = call.getString("url");
+        if (apkUrl == null || apkUrl.trim().isEmpty()) {
+            call.reject("APK download URL is required");
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !getContext().getPackageManager().canRequestPackageInstalls()) {
+            Intent intent = new Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:" + getContext().getPackageName())
+            );
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            JSObject res = new JSObject();
+            res.put("status", "permission_required");
+            call.resolve(res);
+            return;
+        }
+
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                String currentUrl = apkUrl;
+                int redirects = 0;
+                while (redirects < 5) {
+                    conn = (HttpURLConnection) new URL(currentUrl).openConnection();
+                    conn.setInstanceFollowRedirects(true);
+                    conn.setConnectTimeout(15000);
+                    conn.setReadTimeout(60000);
+                    int code = conn.getResponseCode();
+                    if (code == HttpURLConnection.HTTP_MOVED_PERM ||
+                        code == HttpURLConnection.HTTP_MOVED_TEMP ||
+                        code == HttpURLConnection.HTTP_SEE_OTHER ||
+                        code == 307 || code == 308) {
+                        currentUrl = conn.getHeaderField("Location");
+                        conn.disconnect();
+                        redirects++;
+                    } else {
+                        break;
+                    }
+                }
+
+                if (conn == null || conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
+                    call.reject("Failed to download APK");
+                    return;
+                }
+
+                long total = conn.getContentLengthLong();
+                File apkFile = new File(getContext().getCacheDir(), "vivo-call-update.apk");
+                if (apkFile.exists()) apkFile.delete();
+
+                try (InputStream in = conn.getInputStream();
+                     FileOutputStream out = new FileOutputStream(apkFile)) {
+                    byte[] buffer = new byte[16384];
+                    long downloaded = 0;
+                    int read;
+                    int lastPercent = -1;
+                    while ((read = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, read);
+                        downloaded += read;
+                        if (total > 0) {
+                            int pct = (int) ((downloaded * 100) / total);
+                            if (pct != lastPercent) {
+                                lastPercent = pct;
+                                notifyListeners("updateProgress", new JSObject().put("percent", pct));
+                            }
+                        }
+                    }
+                }
+
+                Uri contentUri = FileProvider.getUriForFile(
+                    getContext(),
+                    getContext().getPackageName() + ".fileprovider",
+                    apkFile
+                );
+
+                Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                installIntent.setDataAndType(contentUri, "application/vnd.android.package-archive");
+                installIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                getContext().startActivity(installIntent);
+
+                JSObject res = new JSObject();
+                res.put("status", "installing");
+                call.resolve(res);
+            } catch (Exception e) {
+                call.reject("Update failed: " + e.getMessage());
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
     }
 
     @PluginMethod
@@ -171,7 +322,6 @@ public class DevicePhonePlugin extends Plugin {
             try {
                 ContentResolver resolver = getContext().getContentResolver();
 
-                // Map contactId -> whether synced with Google
                 Map<String, Boolean> googleMap = new HashMap<>();
                 try (Cursor rawCursor = resolver.query(
                     ContactsContract.RawContacts.CONTENT_URI,
@@ -195,7 +345,6 @@ public class DevicePhonePlugin extends Plugin {
                         }
                     }
                 } catch (Exception ignored) {
-                    // Best-effort Google account detection
                 }
 
                 Map<String, JSObject> dedup = new LinkedHashMap<>();
@@ -290,9 +439,7 @@ public class DevicePhonePlugin extends Plugin {
                     .build());
 
                 getContext().getContentResolver().applyBatch(ContactsContract.AUTHORITY, ops);
-                JSObject res = new JSObject();
-                res.put("ok", true);
-                call.resolve(res);
+                call.resolve(new JSObject().put("ok", true));
             } catch (Exception e) {
                 call.reject("Failed to add contact: " + e.getMessage());
             }
@@ -318,9 +465,7 @@ public class DevicePhonePlugin extends Plugin {
                 values.put(ContactsContract.Contacts.STARRED, favorite ? 1 : 0);
                 Uri uri = Uri.withAppendedPath(ContactsContract.Contacts.CONTENT_URI, contactId);
                 getContext().getContentResolver().update(uri, values, null, null);
-                JSObject res = new JSObject();
-                res.put("ok", true);
-                call.resolve(res);
+                call.resolve(new JSObject().put("ok", true));
             } catch (Exception e) {
                 call.reject("Failed to update favorite: " + e.getMessage());
             }
@@ -485,7 +630,6 @@ public class DevicePhonePlugin extends Plugin {
                 }
             }
         } catch (Exception ignored) {
-            // Optional SIM metadata
         }
 
         res.put("sims", sims);

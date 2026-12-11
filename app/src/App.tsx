@@ -13,14 +13,20 @@ import {
   normalizePhoneKey,
 } from "./data/seed";
 import { CloudflareCallEngine } from "./services/cloudflareCall";
+import { APP_VERSION } from "./version";
+import { checkForAppUpdate } from "./services/autoUpdate";
+import type { UpdateInfo } from "./services/autoUpdate";
 import {
   addDeviceContact,
   deleteDeviceCallLogs,
   fetchDeviceCallLogs,
   fetchDeviceContacts,
   fetchDeviceInfo,
+  getNativeAppVersion,
   getNativePermissionStatus,
+  installNativeApkUpdate,
   isNativeAndroid,
+  requestNativeCameraPermission,
   requestNativePermissions,
   setDeviceFavorite,
   subscribeDeviceChanges,
@@ -35,7 +41,12 @@ import { DialScreen } from "./components/DialScreen";
 import { ContactsScreen } from "./components/ContactsScreen";
 import { FavoritesScreen } from "./components/FavoritesScreen";
 import { CallScreen } from "./components/CallScreen";
-import { ContactSheet, LogDetailSheet, SettingsSheet } from "./components/Sheets";
+import {
+  CallerSetupSheet,
+  ContactSheet,
+  LogDetailSheet,
+  SettingsSheet,
+} from "./components/Sheets";
 import { ContactsTabIcon, PhoneSolidIcon, StarTabIcon } from "./components/Icons";
 
 const LS_SETTINGS = "odialer_settings_v2";
@@ -93,6 +104,16 @@ export const App: React.FC = () => {
   const [addingContact, setAddingContact] = useState(false);
   const [detailLog, setDetailLog] = useState<CallLogEntry | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [appVersion, setAppVersion] = useState<string>(APP_VERSION);
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateProgress, setUpdateProgress] = useState<number | null>(null);
+  const [updateDismissed, setUpdateDismissed] = useState(false);
+  const [pendingDial, setPendingDial] = useState<{
+    phone: string;
+    name?: string;
+    region?: string;
+    simSlot: 1 | 2;
+  } | null>(null);
 
   const engineRef = useRef<CloudflareCallEngine | null>(null);
   const activeCallRef = useRef<ActiveCallSession | null>(null);
@@ -144,9 +165,6 @@ export const App: React.FC = () => {
           if (!prev.myPhone && info.phoneNumber) {
             patch.myPhone = info.phoneNumber;
           }
-          if (prev.myName === "My Line" && info.deviceModel) {
-            patch.myName = info.deviceModel;
-          }
           return Object.keys(patch).length > 0 ? { ...prev, ...patch } : prev;
         });
       }
@@ -183,6 +201,53 @@ export const App: React.FC = () => {
       if (unsub) unsub();
     };
   }, [nativeAndroid, syncNativeData]);
+
+  // Automatic in-app update check against GitHub Releases
+  const handleCheckUpdate = useCallback(
+    async (manual = false) => {
+      if (nativeAndroid) {
+        const ver = await getNativeAppVersion();
+        if (ver?.versionName) setAppVersion(ver.versionName);
+      }
+      const info = await checkForAppUpdate();
+      if (info) {
+        setUpdateInfo(info);
+        setAppVersion(info.currentVersion);
+        if (info.available) {
+          setUpdateDismissed(false);
+          if (manual) showToast(`Update v${info.latestVersion} available`);
+        } else if (manual) {
+          showToast(`You're on the latest version (v${info.currentVersion})`);
+        }
+      } else if (manual) {
+        showToast("Could not check for updates");
+      }
+    },
+    [nativeAndroid, showToast]
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    if (!updateInfo) return;
+    if (nativeAndroid && updateInfo.apkUrl) {
+      setUpdateProgress(1);
+      const status = await installNativeApkUpdate(updateInfo.apkUrl, (pct) => {
+        setUpdateProgress(pct);
+      });
+      setUpdateProgress(null);
+      if (status === "permission_required") {
+        showToast("Allow 'Install unknown apps', then tap Update again");
+      } else if (status === "failed") {
+        showToast("Download failed — opening release page");
+        window.open(updateInfo.releaseUrl, "_blank", "noopener,noreferrer");
+      }
+    } else {
+      window.open(updateInfo.apkUrl || updateInfo.releaseUrl, "_blank", "noopener,noreferrer");
+    }
+  }, [nativeAndroid, updateInfo, showToast]);
+
+  useEffect(() => {
+    handleCheckUpdate(false);
+  }, [handleCheckUpdate]);
 
   // Persist settings (and web-only contacts/logs when not on native Android)
   useEffect(() => {
@@ -373,18 +438,14 @@ export const App: React.FC = () => {
     });
   };
 
-  const handlePlaceCall = async (
+  const startDialWithIdentity = async (
     phone: string,
-    name?: string,
-    region?: string,
-    simSlot: 1 | 2 = 1
+    name: string | undefined,
+    region: string | undefined,
+    simSlot: 1 | 2,
+    callerName: string,
+    callerRegion: string
   ) => {
-    if (!settings.myPhone.trim()) {
-      showToast("Set your Cloudflare phone number in Settings first");
-      setSettingsOpen(true);
-      return;
-    }
-
     const matched = contacts.find(
       (c) => normalizePhoneKey(c.phone) === normalizePhoneKey(phone)
     );
@@ -418,13 +479,35 @@ export const App: React.FC = () => {
       await engineRef.current?.startOutgoingCall({
         callId,
         to: phone,
-        callerName: settings.myName,
-        callerRegion: settings.myRegion,
+        callerName,
+        callerRegion,
         video: false,
       });
     } catch {
       finishCallSession("Connection failed");
     }
+  };
+
+  const handlePlaceCall = async (
+    phone: string,
+    name?: string,
+    region?: string,
+    simSlot: 1 | 2 = 1
+  ) => {
+    // Only prompt for Caller ID name/number when actually dialing another person
+    if (!settings.myPhone.trim()) {
+      setPendingDial({ phone, name, region, simSlot });
+      return;
+    }
+
+    await startDialWithIdentity(
+      phone,
+      name,
+      region,
+      simSlot,
+      settings.myName.trim() || settings.myPhone.trim(),
+      settings.myRegion
+    );
   };
 
   const handleAcceptCall = async () => {
@@ -514,6 +597,13 @@ export const App: React.FC = () => {
     const cur = activeCallRef.current;
     if (!cur) return;
     const next = !cur.videoEnabled;
+    if (next && nativeAndroid) {
+      const granted = await requestNativeCameraPermission();
+      if (!granted) {
+        showToast("Camera permission needed for video");
+        return;
+      }
+    }
     const ok = await engineRef.current?.toggleVideo(next);
     setActiveCall((c) => (c ? { ...c, videoEnabled: next ? Boolean(ok) : false } : null));
     if (next && !ok) {
@@ -572,6 +662,66 @@ export const App: React.FC = () => {
       {/* Mobile App Viewport */}
       <main className="phone-shell" data-theme={settings.theme}>
         {toast && <div className="toast-banner">{toast}</div>}
+
+        {/* Automatic APK Update Banner */}
+        {updateInfo?.available && !updateDismissed && (
+          <div
+            style={{
+              background: "var(--bg-subtle)",
+              padding: "9px 14px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              borderBottom: "1px solid var(--divider)",
+              fontSize: 12.5,
+              flexShrink: 0,
+            }}
+          >
+            <span>
+              {updateProgress !== null
+                ? `Downloading Phone v${updateInfo.latestVersion} (${updateProgress}%)…`
+                : `Phone v${updateInfo.latestVersion} is ready`}
+            </span>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <button
+                disabled={updateProgress !== null}
+                onClick={handleInstallUpdate}
+                style={{
+                  border: "none",
+                  background: "var(--call-green)",
+                  color: "#fff",
+                  borderRadius: 10,
+                  padding: "5px 11px",
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  whiteSpace: "nowrap",
+                  opacity: updateProgress !== null ? 0.65 : 1,
+                }}
+              >
+                {updateProgress !== null ? `${updateProgress}%` : "Update"}
+              </button>
+              {updateProgress === null && (
+                <button
+                  onClick={() => setUpdateDismissed(true)}
+                  aria-label="Dismiss update"
+                  style={{
+                    border: "none",
+                    background: "transparent",
+                    color: "var(--text-tertiary)",
+                    fontSize: 16,
+                    cursor: "pointer",
+                    padding: "0 4px",
+                  }}
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Native Android Permission Prompt Banner (only shown if denied) */}
         {nativeAndroid && needsNativePermission && (
@@ -707,12 +857,39 @@ export const App: React.FC = () => {
             settings={settings}
             cfStatus={cfStatus}
             onlineUsers={onlineUsers}
+            appVersion={appVersion}
+            updateInfo={updateInfo}
+            updateProgress={updateProgress}
+            onCheckUpdate={() => handleCheckUpdate(true)}
+            onInstallUpdate={handleInstallUpdate}
             onChange={handleSettingsChange}
-            onSimulateIncoming={() => {
-              showToast("Dial this number from another device to ring live");
-            }}
             onOpenSecondLine={handleOpenSecondLine}
             onClose={() => setSettingsOpen(false)}
+          />
+        )}
+
+        {/* Dial-Time Caller ID Prompt (only shown when calling someone without caller ID set) */}
+        {pendingDial && (
+          <CallerSetupSheet
+            initialName={settings.myName}
+            initialPhone={settings.myPhone}
+            calleeLabel={pendingDial.name || pendingDial.phone}
+            onSaveAndCall={(callerName, callerPhone) => {
+              const target = pendingDial;
+              setPendingDial(null);
+              handleSettingsChange({ myName: callerName, myPhone: callerPhone });
+              window.setTimeout(() => {
+                startDialWithIdentity(
+                  target.phone,
+                  target.name,
+                  target.region,
+                  target.simSlot,
+                  callerName || callerPhone,
+                  settingsRef.current.myRegion
+                );
+              }, 350);
+            }}
+            onClose={() => setPendingDial(null)}
           />
         )}
 
@@ -761,10 +938,10 @@ export const App: React.FC = () => {
         </div>
 
         <div style={{ fontSize: 12.5, color: "#52525b", lineHeight: 1.45 }}>
-          Line: <strong>{settings.myName}</strong>
+          Caller ID: <strong>{settings.myName || "Set when dialing"}</strong>
           <br />
           <span style={{ fontVariantNumeric: "tabular-nums" }}>
-            {settings.myPhone || "Set your number in Settings"}
+            {settings.myPhone || "No number set yet"}
           </span>{" "}
           · {onlineUsers.length} online
         </div>

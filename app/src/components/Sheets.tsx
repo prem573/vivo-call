@@ -1,13 +1,18 @@
 import React, { useState } from "react";
 import type { AppSettings, CallBgTheme, CallLogEntry, Contact, OnlineUser } from "../types";
+import type { UpdateInfo } from "../services/autoUpdate";
 import { formatDuration } from "../data/seed";
 
 interface SettingsSheetProps {
   settings: AppSettings;
   cfStatus: "connecting" | "connected" | "disconnected";
   onlineUsers: OnlineUser[];
+  appVersion: string;
+  updateInfo: UpdateInfo | null;
+  updateProgress: number | null;
+  onCheckUpdate: () => void;
+  onInstallUpdate: () => void;
   onChange: (patch: Partial<AppSettings>) => void;
-  onSimulateIncoming: () => void;
   onOpenSecondLine: () => void;
   onClose: () => void;
 }
@@ -23,8 +28,12 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
   settings,
   cfStatus,
   onlineUsers,
+  appVersion,
+  updateInfo,
+  updateProgress,
+  onCheckUpdate,
+  onInstallUpdate,
   onChange,
-  onSimulateIncoming,
   onOpenSecondLine,
   onClose,
 }) => {
@@ -36,9 +45,9 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
   const handleSave = () => {
     onChange({
-      myName: name.trim() || "Prem Chand",
-      myPhone: phone.trim() || settings.myPhone,
-      myRegion: region.trim() || "India",
+      myName: name.trim(),
+      myPhone: phone.trim(),
+      myRegion: region.trim(),
       sim1Label: sim1.trim() || "SIM 1",
       sim2Label: sim2.trim() || "SIM 2",
     });
@@ -124,18 +133,60 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
           </div>
         )}
 
-        {/* My Cloudflare Identity */}
+        {/* Caller ID (shown only when dialing another person) */}
         <div className="form-field">
-          <label>My Display Name</label>
-          <input className="form-input" value={name} onChange={(e) => setName(e.target.value)} />
+          <label>Caller ID Name (shown when you call someone)</label>
+          <input
+            className="form-input"
+            placeholder="Your name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
         </div>
         <div className="form-field">
-          <label>My Cloudflare Number (other devices dial this)</label>
-          <input className="form-input" value={phone} onChange={(e) => setPhone(e.target.value)} />
+          <label>Your Phone Number</label>
+          <input
+            className="form-input"
+            placeholder="+91 ..."
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+          />
         </div>
         <div className="form-field">
           <label>Region / Carrier Label</label>
-          <input className="form-input" value={region} onChange={(e) => setRegion(e.target.value)} />
+          <input
+            className="form-input"
+            placeholder="Optional"
+            value={region}
+            onChange={(e) => setRegion(e.target.value)}
+          />
+        </div>
+
+        {/* Auto-Updates */}
+        <div className="form-field">
+          <label>App Version & Auto-Updates (v{appVersion})</label>
+          <div className="companion-btn-row">
+            {updateInfo?.available ? (
+              <button
+                className="sheet-btn primary"
+                style={{ width: "100%" }}
+                disabled={updateProgress !== null}
+                onClick={onInstallUpdate}
+              >
+                {updateProgress !== null
+                  ? `Downloading v${updateInfo.latestVersion} (${updateProgress}%)…`
+                  : `Install Update v${updateInfo.latestVersion}`}
+              </button>
+            ) : (
+              <button
+                className="sheet-btn secondary"
+                style={{ width: "100%" }}
+                onClick={onCheckUpdate}
+              >
+                Check for Updates
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Quick Actions */}
@@ -325,3 +376,71 @@ export const LogDetailSheet: React.FC<LogDetailSheetProps> = ({
     </div>
   </div>
 );
+
+interface CallerSetupSheetProps {
+  initialName: string;
+  initialPhone: string;
+  calleeLabel: string;
+  onSaveAndCall: (name: string, phone: string) => void;
+  onClose: () => void;
+}
+
+export const CallerSetupSheet: React.FC<CallerSetupSheetProps> = ({
+  initialName,
+  initialPhone,
+  calleeLabel,
+  onSaveAndCall,
+  onClose,
+}) => {
+  const [name, setName] = useState(initialName);
+  const [phone, setPhone] = useState(initialPhone);
+
+  const canSubmit = phone.trim().length > 0;
+
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-handle" />
+        <h3 className="sheet-title">Caller ID for {calleeLabel}</h3>
+        <div style={{ fontSize: 13, color: "var(--text-secondary)", marginBottom: 14 }}>
+          Enter the name and number the other person will see when you call them.
+        </div>
+        <div className="form-field">
+          <label>Your Name (shown to receiver)</label>
+          <input
+            className="form-input"
+            placeholder="e.g. Prem"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            autoFocus
+          />
+        </div>
+        <div className="form-field">
+          <label>Your Phone Number</label>
+          <input
+            className="form-input"
+            placeholder="+91 ..."
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+          />
+        </div>
+        <div className="sheet-btn-row">
+          <button className="sheet-btn secondary" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            className="sheet-btn primary"
+            disabled={!canSubmit}
+            style={{ opacity: canSubmit ? 1 : 0.5 }}
+            onClick={() => {
+              if (!canSubmit) return;
+              onSaveAndCall(name.trim(), phone.trim());
+            }}
+          >
+            Save & Call
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+};

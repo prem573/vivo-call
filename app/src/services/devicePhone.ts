@@ -7,7 +7,8 @@ export interface PermissionStatus {
   contacts: boolean;
   callLog: boolean;
   phone: boolean;
-  media: boolean;
+  audio: boolean;
+  camera: boolean;
 }
 
 export interface DeviceSimInfo {
@@ -19,6 +20,11 @@ export interface DeviceInfoResult {
   sims: DeviceSimInfo[];
   phoneNumber: string;
   deviceModel: string;
+}
+
+export interface AppVersionInfo {
+  versionName: string;
+  versionCode: number;
 }
 
 interface RawContact {
@@ -43,7 +49,10 @@ interface RawCallLog {
 
 interface DevicePhonePluginInterface {
   requestAllPermissions(): Promise<PermissionStatus>;
+  requestCameraPermission(): Promise<{ granted: boolean }>;
   getPermissionStatus(): Promise<PermissionStatus>;
+  getAppVersion(): Promise<AppVersionInfo>;
+  downloadAndInstallApk(options: { url: string }): Promise<{ status: string }>;
   getContacts(): Promise<{ contacts: RawContact[] }>;
   addContact(options: { name: string; phone: string }): Promise<{ ok: boolean }>;
   setFavorite(options: { contactId: string; favorite: boolean }): Promise<{ ok: boolean }>;
@@ -53,6 +62,10 @@ interface DevicePhonePluginInterface {
   addListener(
     eventName: "contactsChanged" | "callLogsChanged",
     listenerFunc: () => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "updateProgress",
+    listenerFunc: (data: { percent: number }) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -64,16 +77,62 @@ export function isNativeAndroid(): boolean {
 
 export async function getNativePermissionStatus(): Promise<PermissionStatus> {
   if (!isNativeAndroid()) {
-    return { contacts: false, callLog: false, phone: false, media: true };
+    return { contacts: false, callLog: false, phone: false, audio: true, camera: true };
   }
   return DevicePhone.getPermissionStatus();
 }
 
 export async function requestNativePermissions(): Promise<PermissionStatus> {
   if (!isNativeAndroid()) {
-    return { contacts: false, callLog: false, phone: false, media: true };
+    return { contacts: false, callLog: false, phone: false, audio: true, camera: true };
   }
   return DevicePhone.requestAllPermissions();
+}
+
+export async function requestNativeCameraPermission(): Promise<boolean> {
+  if (!isNativeAndroid()) return true;
+  try {
+    const res = await DevicePhone.requestCameraPermission();
+    return Boolean(res.granted);
+  } catch {
+    return false;
+  }
+}
+
+export async function getNativeAppVersion(): Promise<AppVersionInfo | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await DevicePhone.getAppVersion();
+  } catch {
+    return null;
+  }
+}
+
+export async function installNativeApkUpdate(
+  url: string,
+  onProgress?: (percent: number) => void
+): Promise<"installing" | "permission_required" | "failed"> {
+  if (!isNativeAndroid()) return "failed";
+  let handle: PluginListenerHandle | null = null;
+  try {
+    if (onProgress) {
+      handle = await DevicePhone.addListener("updateProgress", (d) => {
+        onProgress(d.percent || 0);
+      });
+    }
+    const res = await DevicePhone.downloadAndInstallApk({ url });
+    return res.status === "permission_required" ? "permission_required" : "installing";
+  } catch {
+    return "failed";
+  } finally {
+    if (handle) {
+      try {
+        await handle.remove();
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 export async function fetchDeviceContacts(): Promise<Contact[]> {

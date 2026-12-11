@@ -209,8 +209,8 @@ export const ContactsScreen: React.FC<ContactsScreenProps> = ({
                   <PersonAvatarIcon size={24} />
                 </div>
                 <div style={{ flex: 1, minWidth: 0 }}>
-                  <div className="contact-name">{settings.myName}</div>
-                  <div className="contact-sub">{settings.myPhone} · My Line</div>
+                  <div className="contact-name">{settings.myName || "My Profile"}</div>
+                  {settings.myPhone && <div className="contact-sub">{settings.myPhone}</div>}
                 </div>
                 <ChevronRightIcon size={16} color="var(--text-tertiary)" />
               </div>

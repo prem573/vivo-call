@@ -70,7 +70,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   simMode: "single",
   sim1Label: "SIM 1",
   sim2Label: "SIM 2",
-  myName: "My Line",
+  myName: "",
   myPhone: "",
   myRegion: "",
   workerUrl: DEFAULT_WORKER_URL,

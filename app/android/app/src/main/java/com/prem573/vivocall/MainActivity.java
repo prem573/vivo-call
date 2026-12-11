@@ -36,6 +36,7 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    // Do NOT request CAMERA at startup — camera is requested only when user taps Video Call.
     private void requestInitialPermissions() {
         String[] required = new String[] {
             Manifest.permission.READ_CONTACTS,
@@ -43,8 +44,7 @@ public class MainActivity extends BridgeActivity {
             Manifest.permission.READ_CALL_LOG,
             Manifest.permission.WRITE_CALL_LOG,
             Manifest.permission.READ_PHONE_STATE,
-            Manifest.permission.RECORD_AUDIO,
-            Manifest.permission.CAMERA
+            Manifest.permission.RECORD_AUDIO
         };
         List<String> missing = new ArrayList<>();
         for (String perm : required) {
