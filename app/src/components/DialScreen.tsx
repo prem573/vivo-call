@@ -333,6 +333,11 @@ export const DialScreen: React.FC<DialScreenProps> = ({
             );
           })
         )}
+        {!dialInput && filteredLogs.length === 0 && (
+          <div style={{ textAlign: "center", padding: "56px 24px", color: "var(--text-secondary)", fontSize: 14 }}>
+            {filter === "missed" ? "No missed calls" : "No recent calls yet"}
+          </div>
+        )}
         <div style={{ height: dialpadOpen ? 12 : 90 }} />
       </div>
 

@@ -13,12 +13,13 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class MainActivity extends BridgeActivity {
-    private static final int MEDIA_PERMISSIONS_REQUEST = 1001;
+    private static final int RUNTIME_PERMISSIONS_REQUEST = 1001;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(DevicePhonePlugin.class);
         super.onCreate(savedInstanceState);
-        requestMediaPermissionsIfNeeded();
+        requestInitialPermissions();
     }
 
     @Override
@@ -35,8 +36,13 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
-    private void requestMediaPermissionsIfNeeded() {
+    private void requestInitialPermissions() {
         String[] required = new String[] {
+            Manifest.permission.READ_CONTACTS,
+            Manifest.permission.WRITE_CONTACTS,
+            Manifest.permission.READ_CALL_LOG,
+            Manifest.permission.WRITE_CALL_LOG,
+            Manifest.permission.READ_PHONE_STATE,
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.CAMERA
         };
@@ -50,7 +56,7 @@ public class MainActivity extends BridgeActivity {
             ActivityCompat.requestPermissions(
                 this,
                 missing.toArray(new String[0]),
-                MEDIA_PERMISSIONS_REQUEST
+                RUNTIME_PERMISSIONS_REQUEST
             );
         }
     }

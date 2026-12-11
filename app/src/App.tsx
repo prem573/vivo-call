@@ -9,12 +9,22 @@ import type {
 } from "./types";
 import {
   DEFAULT_SETTINGS,
-  INITIAL_CALL_LOGS,
-  INITIAL_CONTACTS,
   formatCallTime,
   normalizePhoneKey,
 } from "./data/seed";
 import { CloudflareCallEngine } from "./services/cloudflareCall";
+import {
+  addDeviceContact,
+  deleteDeviceCallLogs,
+  fetchDeviceCallLogs,
+  fetchDeviceContacts,
+  fetchDeviceInfo,
+  getNativePermissionStatus,
+  isNativeAndroid,
+  requestNativePermissions,
+  setDeviceFavorite,
+  subscribeDeviceChanges,
+} from "./services/devicePhone";
 import {
   playCallEndTone,
   startIncomingRingtone,
@@ -28,9 +38,9 @@ import { CallScreen } from "./components/CallScreen";
 import { ContactSheet, LogDetailSheet, SettingsSheet } from "./components/Sheets";
 import { ContactsTabIcon, PhoneSolidIcon, StarTabIcon } from "./components/Icons";
 
-const LS_SETTINGS = "odialer_settings_v1";
-const LS_CONTACTS = "odialer_contacts_v1";
-const LS_LOGS = "odialer_logs_v1";
+const LS_SETTINGS = "odialer_settings_v2";
+const LS_CONTACTS = "odialer_contacts_v2";
+const LS_LOGS = "odialer_logs_v2";
 
 function loadInitialSettings(): AppSettings {
   let base = { ...DEFAULT_SETTINGS };
@@ -40,7 +50,6 @@ function loadInitialSettings(): AppSettings {
   } catch {
     // ignore
   }
-  // Support ?phone=...&name=... for instant 2-line Cloudflare testing
   const params = new URLSearchParams(window.location.search);
   const urlPhone = params.get("phone");
   const urlName = params.get("name");
@@ -60,22 +69,24 @@ function loadJson<T>(key: string, fallback: T): T {
 }
 
 export const App: React.FC = () => {
+  const nativeAndroid = isNativeAndroid();
   const [settings, setSettings] = useState<AppSettings>(loadInitialSettings);
   const [contacts, setContacts] = useState<Contact[]>(() =>
-    loadJson<Contact[]>(LS_CONTACTS, INITIAL_CONTACTS)
+    nativeAndroid ? [] : loadJson<Contact[]>(LS_CONTACTS, [])
   );
   const [logs, setLogs] = useState<CallLogEntry[]>(() =>
-    loadJson<CallLogEntry[]>(LS_LOGS, INITIAL_CALL_LOGS)
+    nativeAndroid ? [] : loadJson<CallLogEntry[]>(LS_LOGS, [])
   );
+  const [needsNativePermission, setNeedsNativePermission] = useState(false);
   const [activeTab, setActiveTab] = useState<TabId>("dial");
   const [cfStatus, setCfStatus] = useState<"connecting" | "connected" | "disconnected">(
-    "connecting"
+    "disconnected"
   );
   const [onlineUsers, setOnlineUsers] = useState<OnlineUser[]>([]);
   const [activeCall, setActiveCall] = useState<ActiveCallSession | null>(null);
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [clipboardSuggestion, setClipboardSuggestion] = useState<string | null>("933");
+  const [clipboardSuggestion, setClipboardSuggestion] = useState<string | null>(null);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editingContact, setEditingContact] = useState<Contact | null>(null);
@@ -87,7 +98,6 @@ export const App: React.FC = () => {
   const activeCallRef = useRef<ActiveCallSession | null>(null);
   const contactsRef = useRef<Contact[]>(contacts);
   const settingsRef = useRef<AppSettings>(settings);
-  const demoTimerRef = useRef<number | null>(null);
   const recIntervalRef = useRef<number | null>(null);
 
   activeCallRef.current = activeCall;
@@ -101,7 +111,80 @@ export const App: React.FC = () => {
     }, 2800);
   }, []);
 
-  // Persist to localStorage (only when not in ?phone= 2nd-line preview override)
+  // Load real contacts, call logs, and SIM info on Android
+  const syncNativeData = useCallback(async (promptIfMissing = false) => {
+    if (!isNativeAndroid()) return;
+    try {
+      let perms = await getNativePermissionStatus();
+      if ((!perms.contacts || !perms.callLog) && promptIfMissing) {
+        perms = await requestNativePermissions();
+      }
+      setNeedsNativePermission(!perms.contacts || !perms.callLog);
+
+      if (perms.contacts) {
+        const deviceContacts = await fetchDeviceContacts();
+        setContacts(deviceContacts);
+      }
+      if (perms.callLog) {
+        const deviceLogs = await fetchDeviceCallLogs(150);
+        setLogs(deviceLogs);
+      }
+
+      const info = await fetchDeviceInfo();
+      if (info) {
+        setSettings((prev) => {
+          const patch: Partial<AppSettings> = {};
+          if (info.sims.length >= 2) {
+            patch.simMode = "dual";
+            patch.sim1Label = info.sims[0]?.label || prev.sim1Label;
+            patch.sim2Label = info.sims[1]?.label || prev.sim2Label;
+          } else if (info.sims.length === 1 && info.sims[0]?.label) {
+            patch.sim1Label = info.sims[0].label;
+          }
+          if (!prev.myPhone && info.phoneNumber) {
+            patch.myPhone = info.phoneNumber;
+          }
+          if (prev.myName === "My Line" && info.deviceModel) {
+            patch.myName = info.deviceModel;
+          }
+          return Object.keys(patch).length > 0 ? { ...prev, ...patch } : prev;
+        });
+      }
+    } catch {
+      // Ignore transient permission errors
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!nativeAndroid) return;
+    syncNativeData(true);
+
+    let unsub: (() => void) | null = null;
+    subscribeDeviceChanges({
+      onContactsChanged: () => {
+        fetchDeviceContacts().then(setContacts).catch(() => {});
+      },
+      onCallLogsChanged: () => {
+        fetchDeviceCallLogs(150).then(setLogs).catch(() => {});
+      },
+    }).then((fn) => {
+      unsub = fn;
+    });
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        syncNativeData(false);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      if (unsub) unsub();
+    };
+  }, [nativeAndroid, syncNativeData]);
+
+  // Persist settings (and web-only contacts/logs when not on native Android)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (!params.get("phone")) {
@@ -118,20 +201,22 @@ export const App: React.FC = () => {
   }, [settings]);
 
   useEffect(() => {
+    if (nativeAndroid) return;
     try {
       localStorage.setItem(LS_CONTACTS, JSON.stringify(contacts));
     } catch {
       // ignore
     }
-  }, [contacts]);
+  }, [contacts, nativeAndroid]);
 
   useEffect(() => {
+    if (nativeAndroid) return;
     try {
       localStorage.setItem(LS_LOGS, JSON.stringify(logs));
     } catch {
       // ignore
     }
-  }, [logs]);
+  }, [logs, nativeAndroid]);
 
   const recordCallToLog = useCallback((call: ActiveCallSession, missedOverride = false) => {
     const now = Date.now();
@@ -140,7 +225,7 @@ export const App: React.FC = () => {
         ? Math.max(1, Math.floor((now - call.connectedAt) / 1000))
         : 0;
     const entry: CallLogEntry = {
-      id: `log-${now}`,
+      id: `cf-${now}`,
       name: call.peerName,
       phone: call.peerPhone,
       region: call.peerRegion,
@@ -157,15 +242,11 @@ export const App: React.FC = () => {
       simSlot: call.simSlot,
       note: call.note || undefined,
     };
-    setLogs((prev) => [entry, ...prev].slice(0, 120));
+    setLogs((prev) => [entry, ...prev].slice(0, 200));
   }, []);
 
   const clearTimers = useCallback(() => {
     stopCallTones();
-    if (demoTimerRef.current !== null) {
-      clearTimeout(demoTimerRef.current);
-      demoTimerRef.current = null;
-    }
     if (recIntervalRef.current !== null) {
       clearInterval(recIntervalRef.current);
       recIntervalRef.current = null;
@@ -190,6 +271,12 @@ export const App: React.FC = () => {
 
   // Initialize Cloudflare Workers + Durable Objects signaling engine
   useEffect(() => {
+    const effectivePhone = settings.myPhone.trim();
+    if (!effectivePhone) {
+      setCfStatus("disconnected");
+      return;
+    }
+
     const engine = new CloudflareCallEngine({
       onConnectionChange: setCfStatus,
       onPresenceUpdate: setOnlineUsers,
@@ -238,34 +325,14 @@ export const App: React.FC = () => {
       },
       onCallDeclined: (callId, reason, replyText) => {
         if (activeCallRef.current?.callId === callId) {
-          if (replyText) {
-            showToast(`Reply: "${replyText}"`);
-          }
+          if (replyText) showToast(`Reply: "${replyText}"`);
           finishCallSession(reason === "busy" ? "Line busy" : "Declined");
         }
       },
       onCallUnavailable: (callId) => {
         const cur = activeCallRef.current;
         if (!cur || cur.callId !== callId) return;
-        if (settingsRef.current.demoModeWhenOffline) {
-          // Graceful live-UI fallback so every in-call feature can be tested on 1 device
-          demoTimerRef.current = window.setTimeout(() => {
-            stopCallTones();
-            setActiveCall((c) =>
-              c && c.callId === callId
-                ? {
-                    ...c,
-                    phase: "connected",
-                    connectedAt: Date.now(),
-                    isDemoCall: true,
-                    statusText: undefined,
-                  }
-                : c
-            );
-          }, 1700);
-        } else {
-          finishCallSession("Not reachable");
-        }
+        finishCallSession("Offline on Cloudflare");
       },
       onCallEnded: (callId) => {
         if (activeCallRef.current?.callId === callId) {
@@ -288,7 +355,7 @@ export const App: React.FC = () => {
     });
 
     engineRef.current = engine;
-    engine.connect(settings.workerUrl, settings.myPhone, settings.myName);
+    engine.connect(settings.workerUrl, effectivePhone, settings.myName);
 
     return () => {
       engine.disconnect();
@@ -312,6 +379,12 @@ export const App: React.FC = () => {
     region?: string,
     simSlot: 1 | 2 = 1
   ) => {
+    if (!settings.myPhone.trim()) {
+      showToast("Set your Cloudflare phone number in Settings first");
+      setSettingsOpen(true);
+      return;
+    }
+
     const matched = contacts.find(
       (c) => normalizePhoneKey(c.phone) === normalizePhoneKey(phone)
     );
@@ -350,7 +423,7 @@ export const App: React.FC = () => {
         video: false,
       });
     } catch {
-      // Fallback handled cleanly
+      finishCallSession("Connection failed");
     }
   };
 
@@ -359,11 +432,6 @@ export const App: React.FC = () => {
     if (!cur) return;
     stopCallTones();
 
-    if (cur.isDemoCall) {
-      setActiveCall({ ...cur, phase: "connected", connectedAt: Date.now() });
-      return;
-    }
-
     setActiveCall({ ...cur, phase: "connected", connectedAt: Date.now() });
     await engineRef.current?.acceptIncomingCall(cur.callId, cur.peerPhone, cur.videoEnabled);
   };
@@ -371,9 +439,7 @@ export const App: React.FC = () => {
   const handleDeclineCall = (reason = "declined", replyText?: string) => {
     const cur = activeCallRef.current;
     if (!cur) return;
-    if (!cur.isDemoCall) {
-      engineRef.current?.declineIncomingCall(cur.callId, cur.peerPhone, reason, replyText);
-    }
+    engineRef.current?.declineIncomingCall(cur.callId, cur.peerPhone, reason, replyText);
     if (replyText) showToast(`Sent reply: "${replyText}"`);
     finishCallSession("Declined", true);
   };
@@ -455,43 +521,31 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleSimulateIncoming = () => {
-    if (activeCallRef.current) return;
-    startIncomingRingtone();
-    setActiveCall({
-      callId: `sim-${Date.now()}`,
-      direction: "incoming",
-      phase: "incoming",
-      peerName: "Kavya Patel",
-      peerPhone: "+91 88817 18889",
-      peerRegion: "Uttar Pradesh (West) Mobile",
-      simSlot: 1,
-      startedAt: Date.now(),
-      isDemoCall: true,
-      muted: false,
-      onHold: false,
-      speaker: false,
-      recording: false,
-      recordingSec: 0,
-      videoEnabled: false,
-      volte: true,
-      hd: true,
-      note: "",
-    });
-  };
-
   const handleOpenSecondLine = () => {
     const target = `${window.location.origin}${window.location.pathname}?phone=${encodeURIComponent(
       "+91 88817 18889"
-    )}&name=${encodeURIComponent("Kavya Patel")}`;
+    )}&name=${encodeURIComponent("Second Line")}`;
     window.open(target, "_blank", "noopener,noreferrer");
   };
 
-  const handleSaveContact = (contact: Contact) => {
-    setContacts((prev) => {
-      const exists = prev.some((c) => c.id === contact.id);
-      return exists ? prev.map((c) => (c.id === contact.id ? contact : c)) : [...prev, contact];
-    });
+  const handleSaveContact = async (contact: Contact) => {
+    const existing = contacts.find((c) => c.id === contact.id);
+    if (nativeAndroid) {
+      if (!existing) {
+        const ok = await addDeviceContact(contact.name, contact.phone);
+        if (ok) {
+          const updated = await fetchDeviceContacts();
+          setContacts(updated);
+          showToast("Saved to phone contacts");
+          return;
+        }
+      } else if (existing.favorite !== contact.favorite) {
+        await setDeviceFavorite(contact.id, Boolean(contact.favorite));
+      }
+    }
+    setContacts((prev) =>
+      existing ? prev.map((c) => (c.id === contact.id ? contact : c)) : [...prev, contact]
+    );
     showToast("Contact saved");
   };
 
@@ -501,7 +555,13 @@ export const App: React.FC = () => {
     showToast(`Deleted ${ids.length} contact${ids.length > 1 ? "s" : ""}`);
   };
 
-  const handleDeleteLogs = (ids: string[]) => {
+  const handleDeleteLogs = async (ids: string[]) => {
+    if (nativeAndroid) {
+      const nativeIds = ids.filter((id) => !id.startsWith("cf-"));
+      if (nativeIds.length > 0) {
+        await deleteDeviceCallLogs(nativeIds);
+      }
+    }
     const set = new Set(ids);
     setLogs((prev) => prev.filter((l) => !set.has(l.id)));
     showToast(`Deleted ${ids.length} call${ids.length > 1 ? "s" : ""}`);
@@ -512,6 +572,42 @@ export const App: React.FC = () => {
       {/* Mobile App Viewport */}
       <main className="phone-shell" data-theme={settings.theme}>
         {toast && <div className="toast-banner">{toast}</div>}
+
+        {/* Native Android Permission Prompt Banner (only shown if denied) */}
+        {nativeAndroid && needsNativePermission && (
+          <div
+            style={{
+              background: "var(--bg-subtle)",
+              padding: "10px 16px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              borderBottom: "1px solid var(--divider)",
+              fontSize: 12.5,
+              flexShrink: 0,
+            }}
+          >
+            <span>Allow Contacts & Call Log for real-time phone data</span>
+            <button
+              onClick={() => syncNativeData(true)}
+              style={{
+                border: "none",
+                background: "var(--call-green)",
+                color: "#fff",
+                borderRadius: 10,
+                padding: "6px 12px",
+                fontSize: 12,
+                fontWeight: 600,
+                cursor: "pointer",
+                fontFamily: "inherit",
+                whiteSpace: "nowrap",
+              }}
+            >
+              Allow
+            </button>
+          </div>
+        )}
 
         {activeTab === "dial" && (
           <DialScreen
@@ -612,7 +708,9 @@ export const App: React.FC = () => {
             cfStatus={cfStatus}
             onlineUsers={onlineUsers}
             onChange={handleSettingsChange}
-            onSimulateIncoming={handleSimulateIncoming}
+            onSimulateIncoming={() => {
+              showToast("Dial this number from another device to ring live");
+            }}
             onOpenSecondLine={handleOpenSecondLine}
             onClose={() => setSettingsOpen(false)}
           />
@@ -665,8 +763,10 @@ export const App: React.FC = () => {
         <div style={{ fontSize: 12.5, color: "#52525b", lineHeight: 1.45 }}>
           Line: <strong>{settings.myName}</strong>
           <br />
-          <span style={{ fontVariantNumeric: "tabular-nums" }}>{settings.myPhone}</span> ·{" "}
-          {onlineUsers.length} online
+          <span style={{ fontVariantNumeric: "tabular-nums" }}>
+            {settings.myPhone || "Set your number in Settings"}
+          </span>{" "}
+          · {onlineUsers.length} online
         </div>
 
         <div className="companion-section">
@@ -723,9 +823,6 @@ export const App: React.FC = () => {
           </div>
         </div>
 
-        <button className="companion-action primary" onClick={handleSimulateIncoming}>
-          Simulate Incoming Call
-        </button>
         <button className="companion-action secondary" onClick={handleOpenSecondLine}>
           Open 2nd Line (Live CF Call)
         </button>

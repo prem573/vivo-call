@@ -140,21 +140,9 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
         {/* Quick Actions */}
         <div className="sheet-btn-row" style={{ marginBottom: 10 }}>
-          <button
-            className="sheet-btn secondary"
-            onClick={() => {
-              onClose();
-              onSimulateIncoming();
-            }}
-          >
-            Test Incoming Call
-          </button>
           <button className="sheet-btn secondary" onClick={onOpenSecondLine}>
             Open 2nd Line
           </button>
-        </div>
-
-        <div className="sheet-btn-row">
           <button className="sheet-btn primary" onClick={handleSave}>
             Save Changes
           </button>
