@@ -1,0 +1,9 @@
+node_modules/
+.wrangler/
+app/dist/
+app/android/.gradle/
+app/android/build/
+app/android/app/build/
+app/android/local.properties
+*.log
+.DS_Store

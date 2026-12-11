@@ -1,0 +1,9 @@
+{
+  "name": "Dial — Cloudflare Voice",
+  "short_name": "Dial",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#FFFFFF",
+  "orientation": "portrait"
+}
