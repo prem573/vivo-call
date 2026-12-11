@@ -86,7 +86,7 @@ public class DevicePhonePlugin extends Plugin {
         super.handleOnDestroy();
     }
 
-    private boolean hasPermission(String perm) {
+    private boolean hasAndroidPermission(String perm) {
         return ContextCompat.checkSelfPermission(getContext(), perm) == PackageManager.PERMISSION_GRANTED;
     }
 
@@ -95,7 +95,7 @@ public class DevicePhonePlugin extends Plugin {
         ContentResolver resolver = getContext().getContentResolver();
         Handler handler = new Handler(Looper.getMainLooper());
 
-        if (hasPermission(Manifest.permission.READ_CONTACTS)) {
+        if (hasAndroidPermission(Manifest.permission.READ_CONTACTS)) {
             contactsObserver = new ContentObserver(handler) {
                 @Override
                 public void onChange(boolean selfChange) {
@@ -105,7 +105,7 @@ public class DevicePhonePlugin extends Plugin {
             resolver.registerContentObserver(ContactsContract.Contacts.CONTENT_URI, true, contactsObserver);
         }
 
-        if (hasPermission(Manifest.permission.READ_CALL_LOG)) {
+        if (hasAndroidPermission(Manifest.permission.READ_CALL_LOG)) {
             callLogObserver = new ContentObserver(handler) {
                 @Override
                 public void onChange(boolean selfChange) {
@@ -152,16 +152,16 @@ public class DevicePhonePlugin extends Plugin {
     @PluginMethod
     public void getPermissionStatus(PluginCall call) {
         JSObject res = new JSObject();
-        res.put("contacts", hasPermission(Manifest.permission.READ_CONTACTS));
-        res.put("callLog", hasPermission(Manifest.permission.READ_CALL_LOG));
-        res.put("phone", hasPermission(Manifest.permission.READ_PHONE_STATE));
-        res.put("media", hasPermission(Manifest.permission.RECORD_AUDIO));
+        res.put("contacts", hasAndroidPermission(Manifest.permission.READ_CONTACTS));
+        res.put("callLog", hasAndroidPermission(Manifest.permission.READ_CALL_LOG));
+        res.put("phone", hasAndroidPermission(Manifest.permission.READ_PHONE_STATE));
+        res.put("media", hasAndroidPermission(Manifest.permission.RECORD_AUDIO));
         call.resolve(res);
     }
 
     @PluginMethod
     public void getContacts(PluginCall call) {
-        if (!hasPermission(Manifest.permission.READ_CONTACTS)) {
+        if (!hasAndroidPermission(Manifest.permission.READ_CONTACTS)) {
             call.reject("READ_CONTACTS permission not granted");
             return;
         }
@@ -257,7 +257,7 @@ public class DevicePhonePlugin extends Plugin {
 
     @PluginMethod
     public void addContact(PluginCall call) {
-        if (!hasPermission(Manifest.permission.WRITE_CONTACTS)) {
+        if (!hasAndroidPermission(Manifest.permission.WRITE_CONTACTS)) {
             call.reject("WRITE_CONTACTS permission not granted");
             return;
         }
@@ -301,7 +301,7 @@ public class DevicePhonePlugin extends Plugin {
 
     @PluginMethod
     public void setFavorite(PluginCall call) {
-        if (!hasPermission(Manifest.permission.WRITE_CONTACTS)) {
+        if (!hasAndroidPermission(Manifest.permission.WRITE_CONTACTS)) {
             call.reject("WRITE_CONTACTS permission not granted");
             return;
         }
@@ -329,7 +329,7 @@ public class DevicePhonePlugin extends Plugin {
 
     @PluginMethod
     public void getCallLogs(PluginCall call) {
-        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) {
+        if (!hasAndroidPermission(Manifest.permission.READ_CALL_LOG)) {
             call.reject("READ_CALL_LOG permission not granted");
             return;
         }
@@ -415,7 +415,7 @@ public class DevicePhonePlugin extends Plugin {
 
     @PluginMethod
     public void deleteCallLogs(PluginCall call) {
-        if (!hasPermission(Manifest.permission.WRITE_CALL_LOG)) {
+        if (!hasAndroidPermission(Manifest.permission.WRITE_CALL_LOG)) {
             call.reject("WRITE_CALL_LOG permission not granted");
             return;
         }
@@ -454,7 +454,7 @@ public class DevicePhonePlugin extends Plugin {
         String detectedPhone = "";
 
         try {
-            if (hasPermission(Manifest.permission.READ_PHONE_STATE)) {
+            if (hasAndroidPermission(Manifest.permission.READ_PHONE_STATE)) {
                 SubscriptionManager sm = (SubscriptionManager) getContext().getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE);
                 if (sm != null) {
                     List<SubscriptionInfo> list = sm.getActiveSubscriptionInfoList();
@@ -470,7 +470,7 @@ public class DevicePhonePlugin extends Plugin {
                             if (detectedPhone.isEmpty()) {
                                 String num = null;
                                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    if (hasPermission(Manifest.permission.READ_PHONE_NUMBERS)) {
+                                    if (hasAndroidPermission(Manifest.permission.READ_PHONE_NUMBERS)) {
                                         num = sm.getPhoneNumber(info.getSubscriptionId());
                                     }
                                 } else {
